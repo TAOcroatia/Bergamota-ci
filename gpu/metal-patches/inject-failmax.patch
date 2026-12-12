@@ -1,5 +1,5 @@
 diff --git a/inject/bgmtl_inject.m b/inject/bgmtl_inject.m
-index 5221bb1..c4aa9fa 100644
+index 5221bb1..1f9846b 100644
 --- a/inject/bgmtl_inject.m
 +++ b/inject/bgmtl_inject.m
 @@ -11,7 +11,7 @@
@@ -20,15 +20,24 @@ index 5221bb1..c4aa9fa 100644
  // relaunches backboardd and bgl-launch starts it on the ES path. 10 s after the first completed command buffer with no failure the
  // launch is marked healthy in bgmtl-bb.state. "crashtest" in bgmtl-bb.arm crashes on purpose 5 s after registration (guard test).
  #import <Foundation/Foundation.h>
-@@ -65,6 +65,7 @@ static const char *const kAllow[] = { "com.apple.MercuryPoster", "com.apple.Phot
+@@ -35,6 +35,7 @@
+ #include <string.h>
+ #include <sys/stat.h>
+ #include <sys/sysctl.h>
++#include <time.h>
+ #include <unistd.h>
+ 
+ extern id bgmtl_create_device(void);
+@@ -65,6 +66,8 @@ static const char *const kAllow[] = { "com.apple.MercuryPoster", "com.apple.Phot
                                        "com.apple.iconservicesagent", "com.apple.springboard", "com.apple.PosterBoard", NULL };
  static volatile int g_failures, g_registered, g_bb;
  static volatile unsigned g_completed;
 +static volatile int g_fail_max;         // failed command buffers in a row that trip the kill switch (bgmtl.failmax)
++static volatile time_t g_last_ok;       // when a command buffer last completed: no completion for 20 s while failing trips
  
  static void
  ilog(const char *fmt, ...)
-@@ -142,9 +143,18 @@ bgmtl_note_present(const char *line)
+@@ -142,9 +145,19 @@ bgmtl_note_present(const char *line)
  
  // A command buffer finished without error: this launch draws, whatever the watchdog's clock says (RunningBoard suspends the
  // extension while the wallpaper is hidden, so a suspended watchdog never reaches its 15 s, and a static wallpaper draws once).
@@ -40,6 +49,7 @@ index 5221bb1..c4aa9fa 100644
  bgmtl_note_completed(void)
  {
 +   int was = g_failures;
++   g_last_ok = time(NULL);
 +   if (was) {
 +      g_failures = 0;
 +      ilog("%d failed command buffer(s) followed by a completion: dead-man counter reset", was);
@@ -47,7 +57,7 @@ index 5221bb1..c4aa9fa 100644
     if (__sync_add_and_fetch(&g_completed, 1) == 1) {
        if (g_bb) { ilog("backboardd: first command buffer completed"); return; }
        write_state(0, 1);
-@@ -221,13 +231,35 @@ bgmtl_note_unimplemented(const char *sel)
+@@ -221,13 +234,35 @@ bgmtl_note_unimplemented(const char *sel)
     ilog("UNIMPLEMENTED (answered zero): %s", sel);
  }
  
@@ -86,3 +96,33 @@ index 5221bb1..c4aa9fa 100644
  }
  
  // backboardd: the stricter watchdog (see the header)
+@@ -273,6 +308,19 @@ watchdog(void *arg)
+          write_state(0, 1);
+          ilog("alive for 15 s: dead-man counter reset");
+       }
++      // A kernel fault voids the submissions in flight, the ones after it fail, and the next one completes: that is the burst
++      // bgmtl.failmax is sized for. A GPU that never completes again is different -- the app's threads sit in release() and the
++      // UI hangs with nothing on screen (2026-12-12: SpringBoard spun at 100 % for minutes at failure 91 of 200). If command
++      // buffers keep failing and none has completed for 20 s, the renderer is not coming back: fall back to stock now.
++      if (g_failures >= 5) {
++         time_t now = time(NULL);
++         if (g_last_ok && now - g_last_ok >= 20) {
++            char msg[96];
++            snprintf(msg, sizeof msg, "%d failed command buffers, no completion in %ld s",
++                     (int)g_failures, (long)(now - g_last_ok));
++            trip(msg);
++         }
++      }
+    }
+    return NULL;
+ }
+@@ -483,6 +531,9 @@ bgmtl_inject_init(void)
+       g_registered = 1;
+       ilog("%s: BGMTLDevice registered in this process (kernel ABI minor %u)", [bid UTF8String], minor);
+       atexit(clean_exit);
++      // The watchdog's stall test measures from registration as well as from the last completion: a process whose very first
++      // command buffer never completes has no completion to count from, and that is exactly the SpringBoard hang.
++      g_last_ok = time(NULL);
+       pthread_t th;
+       pthread_create(&th, NULL, watchdog, NULL);
+       pthread_detach(th);
