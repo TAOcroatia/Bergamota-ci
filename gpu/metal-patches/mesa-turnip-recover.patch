@@ -1,0 +1,27 @@
+diff --git a/patches/mesa-26.2/turnip-recover.patch b/patches/mesa-26.2/turnip-recover.patch
+new file mode 100644
+index 0000000..4efe8d8
+--- /dev/null
++++ b/patches/mesa-26.2/turnip-recover.patch
+@@ -0,0 +1,21 @@
++--- a/src/freedreno/vulkan/tu_knl_drm_msm.cc
+++++ b/src/freedreno/vulkan/tu_knl_drm_msm.cc
++@@ -325,8 +325,16 @@
++    if (ret != 0)
++       return vk_device_set_lost(&device->vk, "error getting GPU fault count: %d", ret);
++ 
++-   if (last_fault_count != device->fault_count)
++-      return vk_device_set_lost(&device->vk, "GPU faulted or hung");
+++   if (last_fault_count != device->fault_count) {
+++      /* Bergamota: this kernel (SweetAdreno's SMMU recovery, sweetgpurecover) resets the CP after a fault and
+++       * voids the submissions that were in flight, so a changed fault count is not the end of the device --
+++       * the fences of the voided submissions read as done and the hardware takes new work. Upstream's
+++       * assumption is a Linux msm GPU without recovery, and latching the device lost here made every later
+++       * submit fail: SpringBoard lost one frame and then stayed black (2026-06-01). Keep going; a GPU that
+++       * really is gone fails its submits and is reported then. */
+++      mesa_logw_once("kernel fault count %llu -> %llu: the kernel recovers, not a lost device",
+++                     (unsigned long long)last_fault_count, (unsigned long long)device->fault_count);
+++   }
++ 
++    return VK_SUCCESS;
++ }
